@@ -252,7 +252,7 @@ private fun WordExApp(
         if (uri != null) runCatching {
             saveText(uri, content.text, pendingFormat)
             title = "WordEX document.${pendingFormat.extension}"
-            message = "Saved ${querySavedName(uri)}"
+            message = "Saved ${getDisplayName(uri)}"
         }.onFailure { message = it.message ?: "Unable to save document" }
     }
     val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
