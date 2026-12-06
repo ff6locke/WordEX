@@ -94,9 +94,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun writeDocument(uri: Uri, text: String, format: DocumentFormat) {
-        contentResolver.openOutputStream(uri)?.use { output ->
+        val output = contentResolver.openOutputStream(uri, "w")
+            ?: throw IllegalStateException("Android could not create the file. Choose a writable folder and try again.")
+        output.use { stream ->
             when (format) {
-                DocumentFormat.DOCX -> ZipOutputStream(output).use { zip ->
+                DocumentFormat.DOCX -> ZipOutputStream(stream).use { zip ->
                     addZipEntry(zip, "[Content_Types].xml", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""")
                     addZipEntry(zip, "_rels/.rels", """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>""")
                     val paragraphs = text.split("\n").joinToString("") { line ->
@@ -105,12 +107,13 @@ class MainActivity : ComponentActivity() {
                     val document = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$paragraphs<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"""
                     addZipEntry(zip, "word/document.xml", document)
                 }
-                DocumentFormat.RTF -> output.write(encodeRtf(text).toByteArray(Charsets.UTF_8))
-                DocumentFormat.HTML -> output.write(("<!doctype html><html><head><meta charset=\"utf-8\"><title>WordEX document</title></head><body><pre>" +
+                DocumentFormat.RTF -> stream.write(encodeRtf(text).toByteArray(Charsets.UTF_8))
+                DocumentFormat.HTML -> stream.write(("<!doctype html><html><head><meta charset=\"utf-8\"><title>WordEX document</title></head><body><pre>" +
                     escapeHtml(text) + "</pre></body></html>").toByteArray(Charsets.UTF_8))
-                DocumentFormat.TXT, DocumentFormat.MD -> output.write(text.toByteArray(Charsets.UTF_8))
+                DocumentFormat.TXT, DocumentFormat.MD -> stream.write(text.toByteArray(Charsets.UTF_8))
             }
-        } ?: throw IllegalStateException("Unable to create output file")
+            stream.flush()
+        }
     }
 
     private fun addZipEntry(zip: ZipOutputStream, name: String, value: String) {
@@ -187,8 +190,13 @@ class MainActivity : ComponentActivity() {
             y += 18f
         }
         pdf.finishPage(page)
-        contentResolver.openOutputStream(uri)?.use { pdf.writeTo(it) }
-        pdf.close()
+        try {
+            val output = contentResolver.openOutputStream(uri, "w")
+                ?: throw IllegalStateException("Android could not create the PDF file. Choose a writable folder and try again.")
+            output.use { pdf.writeTo(it); it.flush() }
+        } finally {
+            pdf.close()
+        }
     }
 }
 
@@ -209,6 +217,7 @@ private fun WordExApp(
     var fontSize by remember { mutableFloatStateOf(18f) }
     var message by remember { mutableStateOf<String?>(null) }
     var selectedFormat by remember { mutableStateOf(DocumentFormat.DOCX) }
+    var pendingFormat by remember { mutableStateOf(DocumentFormat.DOCX) }
     var formatMenu by remember { mutableStateOf(false) }
     var findDialog by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
@@ -239,11 +248,11 @@ private fun WordExApp(
             message = "Opened $name"
         }.onFailure { message = it.message ?: "Unable to open this file" }
     }
-    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(selectedFormat.mime)) { uri ->
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) runCatching {
-            saveText(uri, content.text, selectedFormat)
-            title = "WordEX document.${selectedFormat.extension}"
-            message = "Saved as ${selectedFormat.extension.uppercase()}"
+            saveText(uri, content.text, pendingFormat)
+            title = "WordEX document.${pendingFormat.extension}"
+            message = "Saved ${querySavedName(uri)}"
         }.onFailure { message = it.message ?: "Unable to save document" }
     }
     val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
@@ -326,6 +335,7 @@ private fun WordExApp(
                                         leadingIcon = { if (selectedFormat == format) Icon(Icons.Default.Check, null) },
                                         onClick = {
                                             selectedFormat = format
+                                            pendingFormat = format
                                             formatMenu = false
                                             saveLauncher.launch("WordEX.${format.extension}")
                                         }
